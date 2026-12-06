@@ -11,6 +11,29 @@ spec.loader.exec_module(bg)
 
 
 class BlueGreenTests(unittest.TestCase):
+    def test_bootstrap_registers_alias_without_pinning_router_ip(self):
+        import json
+        original = {'State': {'Running': True}, 'Image': 'image-id',
+                    'Config': {'Env': []}, 'Mounts': [],
+                    'NetworkSettings': {'Networks': {bg.NETWORK: {'IPAddress': '172.18.0.4'}}}}
+        commands = []
+
+        def command(args):
+            commands.append(args)
+            return json.dumps([{'Config': {'Env': []}}]) if args[:3] == ['docker', 'image', 'inspect'] else ''
+
+        with tempfile.TemporaryDirectory() as directory:
+            deployment = bg.Deployment('user-service', Path(directory))
+            with patch.object(bg, 'inspect', return_value=original), \
+                    patch.object(bg, 'command', side_effect=command), \
+                    patch.object(bg, 'wait_healthy'):
+                deployment.bootstrap()
+            connect = next(c for c in commands if c[:3] == ['docker', 'network', 'connect'])
+            self.assertNotIn('--ip', connect)
+            self.assertEqual(connect, ['docker', 'network', 'connect', '--alias', 'user-service',
+                                       bg.NETWORK, 'knitty-user-router'])
+            self.assertTrue(deployment.state_path.exists())
+
     def test_unknown_service_is_rejected(self):
         with self.assertRaises(ValueError):
             bg.service_spec('../../nginx')

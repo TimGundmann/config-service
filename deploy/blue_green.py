@@ -282,9 +282,10 @@ class Deployment:
             wait_healthy(self.router_health_for(self.service), self.service)
             # Register the legacy DNS name only after the proxy is ready.
             # Public host routing is not switched during this bootstrap step.
-            router_ip = container_ip(inspect(self.router))
+            # Keep Docker IPAM dynamic: a pinned address can be reused by another
+            # container while this router is stopped, preventing its next start.
             command(['docker', 'network', 'disconnect', NETWORK, self.router])
-            command(['docker', 'network', 'connect', '--ip', router_ip, '--alias', self.service, NETWORK, self.router])
+            command(['docker', 'network', 'connect', '--alias', self.service, NETWORK, self.router])
             wait_healthy(self.router_health_for(self.service), self.service)
             self.save({'active': active, 'previous': None, 'mounts': mounts})
         except Exception:

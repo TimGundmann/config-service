@@ -86,3 +86,18 @@ through the normal health checks and draining. A healthy active release that
 already has these limits stays running. Existing routers and Compose services
 need recreation with equivalent logging options.
 
+# Router addressing
+
+Routers use Docker-assigned addresses and stable DNS names. Bootstrap adds the
+legacy service alias without pinning the assigned IP. Existing stopped routers
+with an explicit `IPAMConfig.IPv4Address` can fail to start if another container
+has acquired that address; changing bootstrap does not migrate those endpoints.
+Repair an affected stopped proxy by preserving its aliases, disconnecting its
+network endpoint, reconnecting without `--ip`, then starting and checking it.
+Do not disconnect running application containers as part of this repair.
+
+Compatibility proxies must forward through the corresponding `knitty-*-router`,
+whose upstream is updated by deploy/rollback. A compatibility proxy pointing
+directly at a blue/green application bypasses that switch and can retain an old
+release after deployment.
+
