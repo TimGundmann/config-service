@@ -3,6 +3,7 @@
 import argparse
 import datetime as dt
 import email.message
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,8 @@ import sys
 import tempfile
 import time
 import urllib.request
-from incidents import actionable_log_lines, capture, deliver_reports
+from incidents import (actionable_log_lines, capture, deliver_reports, event_ranges,
+                       event_signature, project, identity as service_identity)
 
 BASE = Path(__file__).resolve().parent
 ERROR = re.compile(r'\b(?:ERROR|FATAL|PANIC|OutOfMemoryError|OOM|[\w.$]+Exception)\b', re.I)
@@ -30,16 +32,24 @@ def disk_issues(mount, used, inodes):
 
 
 def log_summary(lines):
-    # Deliberately keep only counts and Docker timestamps, never raw application data.
-    count, first, last = 0, None, None
-    for line in lines:
-        if ERROR.search(line):
-            count += 1
-            stamp = line.split(' ', 1)[0]
-            if re.fullmatch(r'\d{4}-\d\d-\d\dT[\d:.]+Z', stamp):
-                first = first or stamp
-                last = stamp
-    return {'count': count, 'first': first, 'last': last}
+    # Count events, not every exception line in one stacktrace. Persist only hashes.
+    lines = list(lines)
+    families, first, last = set(), None, None
+    events = event_ranges(lines)
+    for _, start, end, _ in events:
+        core = lines[start:end]
+        signature = event_signature(project(core))
+        signature['severity'] = next((level for level in ('FATAL', 'PANIC', 'ERROR', 'WARN', 'INFO')
+                                      if re.search(r'\b' + level + r'\b', core[0])), None)
+        if signature['root'] is None and not signature['frames']:
+            # Unstructured errors must remain distinct, without persisting their text.
+            signature['unstructured'] = [re.sub(r'^\d{4}-\d\d-\d\dT[\d:.]+Z\s*', '', line) for line in core]
+        families.add(hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest())
+        stamp = core[0].split(' ', 1)[0]
+        if re.fullmatch(r'\d{4}-\d\d-\d\dT[\d:.]+Z', stamp):
+            first = first or stamp
+            last = stamp
+    return {'count': len(events), 'first': first, 'last': last, 'families': sorted(families)}
 
 
 def new_log_lines(lines, since):
@@ -62,11 +72,32 @@ def alarm_subject(issues):
 
 
 def notification_needed(previous, current):
-    if set(previous) != set(current):
+    old_services = {k: v for k, v in previous.items() if not k.startswith('logs:')}
+    services = {k: v for k, v in current.items() if not k.startswith('logs:')}
+    if set(old_services) != set(services):
         return True
-    return any(v.get('count', 1) >= max(2, previous[k].get('count', 1) * 2)
-               or v.get('percent', 0) >= previous[k].get('percent', 0) + 5
-               for k, v in current.items())
+    for key, value in current.items():
+        old = previous.get(key, {})
+        if key.startswith('logs:'):
+            if key not in previous or set(value.get('families', [])) - set(old.get('families', [])):
+                return True
+        if (value.get('count', 1) >= max(2, old.get('count', 1) * 2)
+                or value.get('percent', 0) >= old.get('percent', 0) + 5):
+            return True
+    return False
+
+
+def notification_state(previous, current):
+    # Quiet log windows are not recovery; remember families across release names.
+    result = {key: value for key, value in previous.items() if key.startswith('logs:')}
+    for key, value in current.items():
+        value = dict(value)
+        if key.startswith('logs:'):
+            old = previous.get(key, {})
+            value['families'] = sorted(set(old.get('families', [])) | set(value.get('families', [])))
+            value['count'] = max(old.get('count', 0), value.get('count', 0))
+        result[key] = value
+    return result
 
 
 def run(args, timeout=30):
@@ -102,6 +133,28 @@ def send_mail(subject, body):
         smtp.login(env[prefix + 'USER'], env[prefix + 'PASS'])
         if smtp.send_message(message):
             raise RuntimeError('SMTP rejected recipient')
+
+
+def startup_filter_container(container, active_release):
+    metadata = service_identity(container)
+    paths = {'bff-service': '8877/bff', 'user-service': '8887/users',
+             'pattern-service': '8889/patterns', 'newsletter-service': '8888/newsletter',
+             'config-server': '5678'}
+    state = container.get('State', {})
+    if (not active_release or state.get('Health') is not None or not state.get('Running')
+            or not metadata or not metadata['commit'] or container.get('RestartCount') != 0
+            or state.get('OOMKilled')):
+        return container
+    url = 'http://127.0.0.1:' + paths[metadata['service']] + '/actuator/health'
+    command = ('if command -v curl >/dev/null 2>&1; then curl -fsS --max-time 6 ' + url +
+               '; else wget -qO- -T 6 ' + url + '; fi')
+    try:
+        health = json.loads(run(['docker', 'exec', metadata['container'], 'sh', '-c', command], timeout=8))
+    except (RuntimeError, ValueError, subprocess.TimeoutExpired):
+        return container
+    if health.get('status') != 'UP':
+        return container
+    return {**container, 'State': {**state, 'Health': {'Status': 'healthy'}}}
 
 
 def collect(config, state, now):
@@ -180,14 +233,17 @@ def collect(config, state, now):
                     output.seek(0)
                     capped = sum(1 for _ in output) >= 100000
                     output.seek(0)
-                    lines = actionable_log_lines(container, output.readlines(),
+                    filter_container = startup_filter_container(container, name in active_releases)
+                    lines = actionable_log_lines(filter_container, output.readlines(),
                                                  active_release=name in active_releases, complete=not capped)
                     summary = log_summary(new_log_lines(lines, since))
                     # Queue before advancing the cursor. Retry is idempotent after SMTP failure.
                     if config.get('codex_incidents') and not config.get('_dry_run'):
                         capture(container, lines, BASE, f'{since}/{now}', complete=not capped)
                 if summary['count']:
-                    issues['logs:' + name] = {
+                    service = service_identity(container)
+                    log_name = service['service'] if service else name
+                    issues['logs:' + log_name] = {
                         **summary,
                         'message': f'{name}: {summary["count"]} fejlmarkeringer i nye logs. Kontroller docker logs --since 1h {name}.',
                     }
@@ -272,7 +328,7 @@ def main():
                 # Do not advance cursors or notification state before SMTP accepts the alert.
                 raise RuntimeError('SMTP alert failed; pending incident will be retried')
         save(path, {'last_check': now, 'cursors': cursors, 'restarts': restarts,
-                    'notified': issues if notify else previous})
+                    'notified': notification_state(previous, issues) if notify else previous})
         if config.get('codex_incidents'):
             try:
                 deliver_reports(BASE, send_mail)

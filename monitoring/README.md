@@ -94,3 +94,19 @@ requirements; see https://maven.apache.org/docs/3.9.12/release-notes.html.
 Actuator exposes only health and info over HTTP. The existing encryption key
 requires a separate coordinated runtime migration and rotation; changing it
 without re-encrypting existing config would break decryption.
+
+## Mail noise and startup health
+
+Log alerts count multiline events once and remember structural family hashes under
+stable service names across quiet windows and blue/green releases. A quiet log
+window does not send a recovery mail. New families, more severe events and a
+per-window event-count doubling still alert. Service/HTTPS/disk recovery is
+unchanged. SMTP rejection leaves cursors and notification history unchanged.
+Investigation reports with the same repository/family/status are mailed once
+across commits; a changed classification is delivered. All cases remain retained.
+
+For active immutable Java releases without a Docker HEALTHCHECK, the startup
+filter verifies UP through the exact named container's loopback Actuator endpoint.
+Failed, unavailable or DOWN probes preserve all events. Existing Docker unhealthy
+states are never overridden. The existing five-minute startup interval, zero
+restarts, no OOM and complete-log guards still apply.

@@ -175,7 +175,7 @@ def actionable_log_lines(container, lines, active_release=False, complete=True):
     return [line for index, line in enumerate(lines) if index not in excluded]
 
 
-def enqueue(directory, metadata, evidence, window):
+def event_signature(evidence):
     core = [item for item in evidence if item.get('role', 'error') == 'error']
     exceptions = [(i, name) for i, line in enumerate(core) for name in line['exceptions']]
     root_index, root = exceptions[-1] if exceptions else (0, None)
@@ -183,6 +183,11 @@ def enqueue(directory, metadata, evidence, window):
     canonical = {'root': root,
                  'frames': [line['frame'] for line in core[root_index:] if 'frame' in line][:3],
                  'diagnostics': sorted({v for line in core for v in line['diagnostics']})}
+    return canonical
+
+
+def enqueue(directory, metadata, evidence, window):
+    canonical = event_signature(evidence)
     family = hashlib.sha256(json.dumps([metadata['repository'], canonical], sort_keys=True).encode()).hexdigest()
     digest = hashlib.sha256(json.dumps([metadata['repository'], metadata['commit'], canonical], sort_keys=True).encode()).hexdigest()
     path = directory / (digest + '.json')
@@ -221,20 +226,30 @@ def capture(container, lines, base, window, complete=True):
 
 
 def deliver_reports(base, sender):
-    pending = []
-    for path in sorted((base / 'incidents').glob('*.json')):
-        value = json.loads(path.read_text())
+    records = [(path, json.loads(path.read_text())) for path in sorted((base / 'incidents').glob('*.json'))]
+    def result_key(value):
+        return (value.get('repository'), value.get('family', value['id']), value.get('status'))
+    delivered = {result_key(value) for _, value in records if value.get('mail_sent')}
+    pending, duplicates = [], []
+    for path, value in records:
         if value.get('report') and not value.get('mail_sent'):
-            pending.append((path, value))
+            if result_key(value) in delivered:
+                duplicates.append((path, value))
+            else:
+                pending.append((path, value))
+                delivered.add(result_key(value))
     if pending:
         sender('[Knittynetwork] Codex: undersøgte fejlsager', '\n\n---\n\n'.join(
             'Incident: ' + value['id'] + '\nService: ' + value['service'] +
             '\nStatus: ' + value['status'] + '\nRepository: ' + value['repository'] +
             '\nKørende commit: ' + str(value['commit']) + '\n\n' + value['report']
             for _, value in pending))
-        for path, value in pending:
-            value['mail_sent'] = True
-            atomic_save(path, value)
+    # Never mark new/duplicate results delivered if the representative send failed.
+    for path, value in pending + duplicates:
+        value['mail_sent'] = True
+        if (path, value) in duplicates:
+            value['mail_suppressed'] = 'unchanged-family-result'
+        atomic_save(path, value)
 
 
 def main():
