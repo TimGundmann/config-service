@@ -110,5 +110,43 @@ class IncidentTests(unittest.TestCase):
                              json.loads((base / (second + '.json')).read_text())['family'])
 
 
+    def test_same_family_result_is_mailed_once_across_commits_but_status_change_is_new(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            def record(name, commit, status='configuration'):
+                value = {'id': name, 'repository': 'TimGundmann/pattern-service', 'service': 'pattern-service',
+                         'family': 'same-root', 'commit': commit, 'status': status, 'report': 'sanitized', 'mail_sent': False}
+                path = base / 'incidents' / (name + '.json')
+                incidents.atomic_save(path, value)
+                return path
+            first = record('one', 'a')
+            sender = Mock()
+            incidents.deliver_reports(base, sender)
+            duplicate = record('two', 'b')
+            incidents.deliver_reports(base, sender)
+            self.assertEqual(sender.call_count, 1)
+            self.assertEqual(json.loads(duplicate.read_text())['mail_suppressed'], 'unchanged-family-result')
+            record('three', 'c', 'draft-pr')
+            incidents.deliver_reports(base, sender)
+            self.assertEqual(sender.call_count, 2)
+
+    def test_batch_duplicate_reports_remain_retryable_until_smtp_accepts(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            for name in ['one', 'two']:
+                incidents.atomic_save(base / 'incidents' / (name + '.json'),
+                    {'id': name, 'repository': 'r', 'service': 's', 'family': 'same', 'commit': name,
+                     'status': 'operations', 'report': 'sanitized', 'mail_sent': False})
+            with self.assertRaises(RuntimeError):
+                incidents.deliver_reports(base, Mock(side_effect=RuntimeError('SMTP unavailable')))
+            self.assertTrue(all(not json.loads(p.read_text())['mail_sent'] for p in (base / 'incidents').glob('*.json')))
+            sender = Mock()
+            incidents.deliver_reports(base, sender)
+            self.assertEqual(sender.call_count, 1)
+            self.assertEqual(sender.call_args.args[1].count('Incident:'), 1)
+
+
 if __name__ == '__main__':
     unittest.main()
