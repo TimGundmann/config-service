@@ -68,7 +68,7 @@ class LogNotificationTests(unittest.TestCase):
 
     def test_recovery_describes_log_window(self):
         result = monitor.report({}, {'logs:supabase-pooler': {}})
-        self.assertIn('Ingen nye fejlmarkeringer i logs: supabase-pooler', result)
+        self.assertIn('Tidligere logfejl er ikke bekræftet løst', result)
         self.assertNotIn('Løst siden sidste kontrol: logs:', result)
 
     def test_rejected_connections_and_real_database_errors_remain_visible(self):

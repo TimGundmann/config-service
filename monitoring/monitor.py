@@ -270,12 +270,11 @@ def report(issues, previous):
             if 'available_gib' in value:
                 lines.append(f'  Ledig diskplads: {value["available_gib"]} GiB')
     else:
-        lines.append('De tidligere registrerede problemer ses ikke længere.')
+        lines.append('De tidligere registrerede driftsproblemer ses ikke længere.')
     recovered = sorted(set(previous) - set(issues))
-    recovered_logs = [key[5:] for key in recovered if key.startswith('logs:')]
     recovered_services = [key for key in recovered if not key.startswith('logs:')]
-    if recovered_logs:
-        lines.append('\nIngen nye fejlmarkeringer i logs: ' + ', '.join(recovered_logs))
+    if any(key.startswith('logs:') for key in previous):
+        lines.append('\nTidligere logfejl er ikke bekræftet løst af en stille logperiode.')
     if recovered_services:
         lines.append('\nLøst siden sidste kontrol: ' + ', '.join(recovered_services))
     lines.append('\nKontrollen foretager ingen genstart eller oprydning. '
