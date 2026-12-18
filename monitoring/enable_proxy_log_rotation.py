@@ -34,7 +34,7 @@ def recreate(name, port, path):
         raise RuntimeError('Backup already exists: ' + backup)
     host, config = original['HostConfig'], original['Config']
     arguments = ['docker', 'create', '--name', name, '--restart', host['RestartPolicy']['Name'],
-                 '--network', 'supabase_default', '--ip', network['IPAddress'],
+                 '--network', 'supabase_default',
                  '--log-driver', 'json-file', '--log-opt', 'max-size=10m', '--log-opt', 'max-file=3',
                  '--memory', str(host['Memory']), '--user', config['User'],
                  '--entrypoint', config['Entrypoint'][0]]
@@ -96,7 +96,7 @@ def recreate(name, port, path):
             subprocess.run(['docker', 'rm', '-f', name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             run(['docker', 'rename', backup, name])
         if disconnected:
-            reconnect = ['docker', 'network', 'connect', '--ip', network['IPAddress']]
+            reconnect = ['docker', 'network', 'connect']
             for alias in network.get('Aliases') or []:
                 reconnect += ['--alias', alias]
             run(reconnect + ['supabase_default', name])

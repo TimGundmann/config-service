@@ -21,7 +21,7 @@ class ProxyRotationTests(unittest.TestCase):
             'NetworkSettings': {'Networks': {'supabase_default': {'IPAddress': '172.18.0.20', 'Aliases': ['config-server']}}},
         }
 
-    def test_recreation_preserves_address_configuration_and_rotation(self):
+    def test_recreation_preserves_alias_configuration_and_rotation(self):
         original = self.original()
         updated = self.original()
         updated['HostConfig']['LogConfig']['Config'] = {'max-size': '10m', 'max-file': '3'}
@@ -38,13 +38,14 @@ class ProxyRotationTests(unittest.TestCase):
         with patch.object(rotation, 'run', side_effect=run):
             rotation.recreate('knitty-config-router', 5678, '/bff/prod')
         create = next(call for call in calls if call[:2] == ['docker', 'create'])
-        for value in ['172.18.0.20', 'config-server', '127.0.0.1:15678:5678/tcp',
+        self.assertNotIn('--ip', create)
+        for value in ['config-server', '127.0.0.1:15678:5678/tcp',
                       '/home/tim/router:/etc/nginx:ro', 'KEEP=value', 'max-size=10m', 'max-file=3']:
             self.assertIn(value, create)
         self.assertIn(['docker', 'rename', 'knitty-config-router', 'knitty-config-router-before-log-rotation'], calls)
         self.assertFalse(any(call[:2] == ['docker', 'rm'] for call in calls))
 
-    def test_create_failure_restores_original_name_address_and_process(self):
+    def test_create_failure_restores_original_name_alias_and_process(self):
         calls = []
 
         def run(arguments):
@@ -59,7 +60,7 @@ class ProxyRotationTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 rotation.recreate('knitty-config-router', 5678, '/bff/prod')
         self.assertIn(['docker', 'rename', 'knitty-config-router-before-log-rotation', 'knitty-config-router'], calls)
-        self.assertIn(['docker', 'network', 'connect', '--ip', '172.18.0.20', '--alias', 'config-server',
+        self.assertIn(['docker', 'network', 'connect', '--alias', 'config-server',
                        'supabase_default', 'knitty-config-router'], calls)
         self.assertEqual(calls[-1], ['docker', 'start', 'knitty-config-router'])
 
