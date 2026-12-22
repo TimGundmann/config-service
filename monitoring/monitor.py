@@ -63,6 +63,25 @@ def new_log_lines(lines, since):
         yield line
 
 
+def vector_alert_lines(container, lines):
+    lines = list(lines)
+    state = container.get('State', {})
+    if (container.get('Name') != '/supabase-vector' or not state.get('Running')
+            or state.get('Health', {}).get('Status') != 'healthy'):
+        return lines
+    expected = [
+        index for index, line in enumerate(lines)
+        if re.search(r'\bERROR\b', line)
+        and 'docker_logs' in line
+        and 'communication with Docker daemon' in line
+        and re.search(r'\bstatus_code\s*:\s*409\b', line)
+    ]
+    # Escalate repeated conflicts and retain all other errors.
+    if len(expected) == 1:
+        return [line for index, line in enumerate(lines) if index != expected[0]]
+    return lines
+
+
 def alarm_subject(issues):
     if not issues:
         return '[Knittynetwork] Kontrol uden fejl'
@@ -236,7 +255,7 @@ def collect(config, state, now):
                     filter_container = startup_filter_container(container, name in active_releases)
                     lines = actionable_log_lines(filter_container, output.readlines(),
                                                  active_release=name in active_releases, complete=not capped)
-                    summary = log_summary(new_log_lines(lines, since))
+                    summary = log_summary(vector_alert_lines(container, new_log_lines(lines, since)))
                     # Queue before advancing the cursor. Retry is idempotent after SMTP failure.
                     if config.get('codex_incidents') and not config.get('_dry_run'):
                         capture(container, lines, BASE, f'{since}/{now}', complete=not capped)
